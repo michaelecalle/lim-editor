@@ -41,4 +41,13 @@ export const MANAGED_DOCS: Record<string, ManagedDoc> = {
     fallbackUrl: "https://lim2.vercel.app/livret-ft.pdf",
     pageIndexPath: "documents/livret-ft.pages.json",
   },
+  // 27/10 — « Túneles de longitud sup. 1000 metros » (ADIF), document à part en
+  // attendant son intégration dans le Guia V5.
+  tuneles: {
+    key: "tuneles",
+    logsPath: "documents/tuneles.pdf",
+    fallbackTarget: "lim2",
+    fallbackPath: "public/tuneles.pdf",
+    fallbackUrl: "https://lim2.vercel.app/tuneles.pdf",
+  },
 };

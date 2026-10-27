@@ -47,6 +47,7 @@ const DOC_SLOTS: DocSlot[] = [
   { key: "manuel", title: "Manuel utilisateur", docKey: "manuel" },
   { key: "guia-bsn", title: "Guia BSN", docKey: "guia-bsn" },
   { key: "livret-ft", title: "Livret FT", docKey: "livret-ft", needsPageIndex: true },
+  { key: "tuneles", title: "Tuneles", docKey: "tuneles" },
   { key: "autre", title: "Autre document" },
 ];
 
