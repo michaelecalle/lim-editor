@@ -6,6 +6,8 @@ import {
   type ChangeEvent,
 } from "react";
 import { buildLivretPageIndex } from "../../lib/livretPageIndex";
+import { MANAGED_DOCS } from "../../lib/documents";
+import { putLimLogsFile, textToBase64 } from "../../lib/limLogsDirect";
 
 // ISO → "28 juin 2026 à 08h00"
 function formatFrDateTime(iso: string): string | null {
@@ -120,15 +122,20 @@ function DocumentColumn({ slot }: { slot: DocSlot }) {
           );
         }
       }
+      // 11/12 — envoi DIRECT à lim-logs depuis le navigateur (cf. lib/limLogsDirect.ts) :
+      // l'ancien passage par /api/documents/publish échouait au-delà de ~3,3 Mo
+      // (limite 4,5 Mo des fonctions Vercel, base64 compris).
+      const cfg = MANAGED_DOCS[slot.docKey];
+      if (!cfg) throw new Error(`Document inconnu : ${slot.docKey}`);
+      setStatusMsg("Envoi du document…");
       const fileBase64 = await fileToBase64(file);
-      const res = await fetch("/api/documents/publish", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ doc: slot.docKey, fileBase64, pageIndex }),
-      });
-      const j = await res.json();
-      if (!res.ok || !j?.ok) {
-        throw new Error(j?.error?.message ?? "Échec de la publication");
+      await putLimLogsFile(cfg.logsPath, fileBase64, `Mise à jour document « ${slot.docKey} » via l'éditeur`);
+      if (cfg.pageIndexPath && pageIndex && Object.keys(pageIndex).length > 0) {
+        await putLimLogsFile(
+          cfg.pageIndexPath,
+          textToBase64(`${JSON.stringify(pageIndex, null, 2)}\n`),
+          `Mise à jour index pages « ${slot.docKey} » via l'éditeur`
+        );
       }
       setStatus("success");
       setStatusMsg(
