@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ImportDiffModal, { type Decision } from "../ImportDiffModal";
 import { runImport, type ImportResult } from "../../lib/importer/runImport";
 import { applyLigneActions, applyTrainActions } from "../../lib/importer/applyDiffs";
@@ -1222,6 +1222,37 @@ function MaterielField({
   );
 }
 
+// 18/12 — Garde-fou multi-appareils : comparaison de contenu indépendante de
+// l'ordre des clés et de l'indentation (copie locale vs version publiée).
+function canonicalJson(value: unknown): string {
+  const canon = (v: unknown): unknown =>
+    Array.isArray(v)
+      ? v.map(canon)
+      : v && typeof v === "object"
+        ? Object.fromEntries(
+            Object.keys(v as Record<string, unknown>)
+              .sort()
+              .map((k) => [k, canon((v as Record<string, unknown>)[k])])
+          )
+        : v;
+  return JSON.stringify(canon(value));
+}
+
+function sameNormalizedContent(rawA: string, rawB: string): boolean {
+  try {
+    return canonicalJson(JSON.parse(rawA)) === canonicalJson(JSON.parse(rawB));
+  } catch {
+    return false;
+  }
+}
+
+function formatPublishedAt(iso: string | null): string {
+  if (!iso) return "date inconnue";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
 // ---------------------------------------------------------------------------
 // Composant principal
 // ---------------------------------------------------------------------------
@@ -1259,30 +1290,84 @@ export default function Normalise2026Tab() {
   const [publishError, setPublishError] = useState<string | null>(null);
   const [publishSuccessMessage, setPublishSuccessMessage] = useState<string | null>(null);
 
-  // ---- Filet de secours (09/08) : si le localStorage est VIDE au chargement
-  // (perte locale, nouveau navigateur…), on va chercher le dernier normalisé
-  // 2026 PUBLIÉ en ligne plutôt que de repartir de zéro. Si le localStorage a
-  // déjà des trains, on NE TOUCHE À RIEN (c'est le brouillon en cours, qui a
-  // priorité — cf. discussion utilisateur : le local reste le brouillon,
-  // l'en-ligne n'est qu'un filet de secours/référence publiée).
+  // ---- Synchronisation avec la publication (18/12, remplace le filet de secours
+  // du 09/08). La copie locale (`NORMALIZED_LOCAL_KEY`) n'est écrite QU'À LA
+  // PUBLICATION depuis cet appareil : ce n'est jamais du travail non publié, mais
+  // elle peut être PLUS ANCIENNE que la dernière publication faite ailleurs
+  // (incident du 18/12 : publication depuis le PC avec une copie antérieure au
+  // 9710 V3 saisi sur iPad → tout le fichier publié écrasé). Donc, à l'ouverture :
+  //  - copie identique à la publication → rien à faire ;
+  //  - copie différente (ou vide) → on prend la version PUBLIÉE + bandeau ;
+  //  - sauf si l'utilisateur a déjà commencé à modifier (réseau lent) → bandeau
+  //    rouge, publication bloquée jusqu'au rechargement ;
+  //  - réseau indisponible → on garde la copie locale + bandeau orange.
+  // `basePublishedAtRef` = date de la publication dont part la page ; la
+  // publication est bloquée si une autre publication a eu lieu depuis.
+  const basePublishedAtRef = useRef<string | null>(null);
+  // « A-t-on modifié depuis l'ouverture ? » par IDENTITÉ des objets d'état (seuls
+  // les setters les remplacent) — robuste au double montage du mode strict.
+  const initialDataRef = useRef({ trains, ligneVersions, materiels });
+  const latestDataRef = useRef({ trains, ligneVersions, materiels });
+  latestDataRef.current = { trains, ligneVersions, materiels };
+  const [syncNotice, setSyncNotice] = useState<{ kind: "updated" | "offline" | "conflict"; text: string } | null>(
+    null
+  );
+
   useEffect(() => {
-    if (Object.keys(trains).length > 0) return;
     let cancelled = false;
+    const hadLocal = Object.keys(trains).length > 0;
     void (async () => {
-      const { data, errorMessage } = await fetchLigneFt2026Current();
-      if (cancelled || errorMessage || !data) return;
-      const raw = JSON.stringify(data);
+      const { data, publishedAt, errorMessage } = await fetchLigneFt2026Current();
+      if (cancelled) return;
+      if (errorMessage || !data) {
+        if (hadLocal) {
+          setSyncNotice({
+            kind: "offline",
+            text:
+              "Impossible de vérifier la dernière publication en ligne : les données affichées sont la copie de cet " +
+              "appareil, peut-être ancienne. La publication est bloquée : recharge la page quand le réseau sera revenu.",
+          });
+        }
+        return;
+      }
+      const raw = JSON.stringify(data, null, 2);
       const recoveredTrains = readNormalizedLocal(raw);
       if (Object.keys(recoveredTrains).length === 0) return;
+      const localRaw = localStorage.getItem(NORMALIZED_LOCAL_KEY);
+      if (localRaw !== null && sameNormalizedContent(localRaw, raw)) {
+        basePublishedAtRef.current = publishedAt;
+        return;
+      }
+      const editedSinceMount =
+        latestDataRef.current.trains !== initialDataRef.current.trains ||
+        latestDataRef.current.ligneVersions !== initialDataRef.current.ligneVersions ||
+        latestDataRef.current.materiels !== initialDataRef.current.materiels;
+      if (editedSinceMount) {
+        setSyncNotice({
+          kind: "conflict",
+          text:
+            `Une publication plus récente existe (${formatPublishedAt(publishedAt)}) et la copie de cet appareil est ` +
+            "plus ancienne. Recharge la page AVANT de modifier quoi que ce soit : la publication est bloquée.",
+        });
+        return;
+      }
       setTrains(recoveredTrains);
       setLigneVersions(readLigneVersionsLocal(raw));
       setMateriels(readMaterielsLocal(raw));
-      // Grave la récupération en local pour éviter de refaire l'aller-retour
-      // réseau à chaque rechargement tant qu'aucune nouvelle modif n'est faite.
+      setCurrentNumero((cur) => (cur && recoveredTrains[cur] ? cur : null));
+      basePublishedAtRef.current = publishedAt;
       try {
         localStorage.setItem(NORMALIZED_LOCAL_KEY, raw);
       } catch {
-        // stockage indisponible → tant pis, l'affichage reste correct pour cette session.
+        // stockage indisponible → l'affichage reste correct pour cette session.
+      }
+      if (hadLocal) {
+        setSyncNotice({
+          kind: "updated",
+          text:
+            `Données mises à jour depuis la dernière publication (${formatPublishedAt(publishedAt)}) : ` +
+            "la copie de cet appareil était plus ancienne.",
+        });
       }
     })();
     return () => {
@@ -2083,6 +2168,22 @@ export default function Normalise2026Tab() {
     setIsPublishing(true);
     setPublishError(null);
     try {
+      // 18/12 — Garde-fou multi-appareils : on ne publie QUE si la dernière
+      // publication en ligne est celle dont part cette page (sinon on écraserait
+      // une publication faite depuis un autre appareil / onglet).
+      const current = await fetchLigneFt2026Current();
+      if (current.errorMessage) {
+        throw new Error(
+          `Publication bloquée : impossible de vérifier la dernière publication en ligne (${current.errorMessage}).`
+        );
+      }
+      if (current.publishedAt !== basePublishedAtRef.current) {
+        throw new Error(
+          `Publication bloquée : une version plus récente a été publiée le ${formatPublishedAt(current.publishedAt)} ` +
+            "(depuis un autre appareil ou un autre onglet). Publier maintenant l'écraserait. Recharge la page pour " +
+            "repartir de cette version — les modifications non publiées de cette page seront perdues."
+        );
+      }
       const normalized = buildNormalized();
       const json = JSON.stringify(normalized, null, 2);
       setGeneratedJson(json);
@@ -2092,6 +2193,9 @@ export default function Normalise2026Tab() {
         // stockage indisponible → la publication en ligne reste tentée quand même.
       }
       const diagnostic = await publishLigneFt2026Data(normalized);
+      // La page part désormais de CETTE publication.
+      const after = await fetchLigneFt2026Current();
+      basePublishedAtRef.current = after.errorMessage ? null : after.publishedAt;
       const editorPart = diagnostic.archiveCreated
         ? `Éditeur publié (archive créée : ${diagnostic.archiveCreated.name}).`
         : "Éditeur publié (1er publish — aucune archive à créer).";
@@ -2122,6 +2226,36 @@ export default function Normalise2026Tab() {
 
   return (
     <div>
+      {syncNotice ? (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "flex-start",
+            gap: 12,
+            marginBottom: 12,
+            padding: "10px 14px",
+            borderRadius: 8,
+            fontSize: 14,
+            fontWeight: 600,
+            border: `1px solid ${syncNotice.kind === "updated" ? "#93c5fd" : syncNotice.kind === "offline" ? "#fdba74" : "#fca5a5"}`,
+            background: syncNotice.kind === "updated" ? "#eff6ff" : syncNotice.kind === "offline" ? "#fff7ed" : "#fef2f2",
+            color: syncNotice.kind === "updated" ? "#1e40af" : syncNotice.kind === "offline" ? "#9a3412" : "#b91c1c",
+          }}
+        >
+          <span style={{ flex: 1 }}>
+            {syncNotice.kind === "updated" ? "ℹ️ " : "⚠️ "}
+            {syncNotice.text}
+          </span>
+          <button
+            type="button"
+            onClick={() => setSyncNotice(null)}
+            title="Masquer"
+            style={{ border: "none", background: "transparent", cursor: "pointer", fontSize: 16, color: "inherit" }}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
       {/* ================= CADRE 1 — Sélection du train ================= */}
       <div style={CARD}>
         <div style={CARD_TITLE}>Sélection du train</div>
