@@ -942,8 +942,11 @@ function EditableSelect({
 // « 9:12 » / « 9h12 » / « 9.12 » → « 09:12 », vide → vide. Heure impossible ou
 // saisie illisible → null (refusée, la case reste ouverte en rouge).
 function formatHeureSaisie(raw: string): string | null {
-  const s = raw.trim();
+  let s = raw.trim();
   if (s === "") return "";
+  // 18/12 — « + » final (livrets) = hh:mm et 30 secondes : conservé tel quel.
+  const plus = s.endsWith("+") ? "+" : "";
+  if (plus) s = s.slice(0, -1).trim();
   let h: string;
   let m: string;
   const sep = /^(\d{1,2})[:hH.](\d{2})$/.exec(s);
@@ -957,7 +960,7 @@ function formatHeureSaisie(raw: string): string | null {
     return null;
   }
   if (Number(h) > 23 || Number(m) > 59) return null;
-  return `${h.padStart(2, "0")}:${m}`;
+  return `${h.padStart(2, "0")}:${m}${plus}`;
 }
 
 // Cellule de la fiche train : TEXTE simple en lecture ; un CLIC la rend éditable
