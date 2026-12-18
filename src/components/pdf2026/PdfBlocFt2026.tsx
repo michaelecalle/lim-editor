@@ -20,6 +20,8 @@ type Props = {
 const BORDER_MAIN = "0.8pt solid #374151";
 const BORDER_LIGHT = "0.5pt solid #374151";
 const HIGHLIGHT_BG = "#fde047";
+// 15/12 — arrêt technique (même vert que la maquette LIM2 validée le 11/12).
+const HIGHLIGHT_GREEN_BG = "#86efac";
 const CSV_BG = "#fb923c";
 const NOTE_BG = "#fbe2d5"; // même pêche que le surlignage des notes dans l'éditeur
 // En-tête : fond rose pâle uniforme (mesuré sur le document source : #F8E0E3
@@ -263,7 +265,7 @@ export default function PdfBlocFt2026({ rows }: Props) {
 
         const hasNextDataRow = rows.slice(i + 1).some((r) => r.type === "data");
         const hl = row.highlight;
-        const hlBg = hl ? HIGHLIGHT_BG : undefined;
+        const hlBg = hl ? (row.stopGreen ? HIGHLIGHT_GREEN_BG : HIGHLIGHT_BG) : undefined;
         const hasStation = row.etablissement.trim() !== "";
 
         elements.push(

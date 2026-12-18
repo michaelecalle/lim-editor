@@ -314,7 +314,22 @@ function pkSummary(p: LignePoint): string {
 // nouveau document donne les heures en clair sur 3 colonnes, plus de calcul.
 // Nature de l'arrêt (commercial/technique) et concordance : disparues, le nouveau
 // document ne les distingue plus (confirmé par l'utilisateur).
-export type TrainHoraire = { arrivee: string; passage: string; depart: string };
+export type TrainHoraire = {
+  arrivee: string;
+  passage: string;
+  depart: string;
+  // 15/12 — Nature de l'arrêt, SAISIE MANUELLE uniquement (le livret V3 n'arrive pas en
+  // fichier). Absent = arrêt COMMERCIAL (défaut, et valeur implicite de tous les trains
+  // publiés avant). « technique » = arrêt technique seul (ligne verte). « mixte » =
+  // arrêt commercial PUIS technique au même point (9711 à Girona : 12:55 → 13:00
+  // commercial, 13:00 → 13:07 technique) ; `finCommercial` = fin de l'arrêt commercial.
+  // Le DÉPART reste toujours l'heure de référence (moteur LIM2 inchangé).
+  typeArret?: "technique" | "mixte";
+  finCommercial?: string;
+};
+export type TypeArret = "commercial" | "technique" | "mixte";
+const STOP_YELLOW = "linear-gradient(180deg, #ffff00 0%, #fffda6 100%)";
+const STOP_GREEN = "linear-gradient(180deg, #86efac 0%, #bbf7d0 100%)";
 const EMPTY_HORAIRE: TrainHoraire = { arrivee: "", passage: "", depart: "" };
 
 export type TrainDraft = {
@@ -526,10 +541,16 @@ export function readNormalizedLocal(rawOverride?: string): Record<string, TrainD
         for (const [key, h] of Object.entries(rawHoraires as Record<string, unknown>)) {
           if (!h || typeof h !== "object") continue;
           const hh = h as Record<string, unknown>;
+          const typeArret =
+            hh.typeArret === "technique" || hh.typeArret === "mixte" ? hh.typeArret : undefined;
           horaires[key] = {
             arrivee: str(hh.arrivee),
             passage: str(hh.passage),
             depart: str(hh.depart),
+            ...(typeArret ? { typeArret } : {}),
+            ...(typeArret === "mixte" && str(hh.finCommercial)
+              ? { finCommercial: str(hh.finCommercial) }
+              : {}),
           };
         }
       }
@@ -1348,9 +1369,30 @@ export default function Normalise2026Tab() {
     return train.horaires[key] ?? EMPTY_HORAIRE;
   };
 
+  // 15/12 — Type d'arrêt (commercial par défaut). Commercial → on RETIRE les deux
+  // champs (données identiques à avant pour les arrêts ordinaires) ; quitter « mixte »
+  // efface la fin d'arrêt commercial.
+  const updateTypeArret = (index: number, type: TypeArret) => {
+    if (!currentNumero) return;
+    const key = lignePointIdentityKey(lignePoints[index]);
+    setTrains((prev) => {
+      const cur = prev[currentNumero];
+      if (!cur) return prev;
+      const { typeArret: _t, finCommercial, ...rest } = cur.horaires[key] ?? EMPTY_HORAIRE;
+      const next: TrainHoraire =
+        type === "commercial"
+          ? rest
+          : type === "technique"
+            ? { ...rest, typeArret: "technique" }
+            : { ...rest, typeArret: "mixte", ...(finCommercial ? { finCommercial } : {}) };
+      return { ...prev, [currentNumero]: { ...cur, horaires: { ...cur.horaires, [key]: next } } };
+    });
+    setGeneratedJson(null);
+  };
+
   const updateHoraire = (
     index: number,
-    field: keyof TrainHoraire,
+    field: "arrivee" | "passage" | "depart" | "finCommercial",
     value: string
   ) => {
     if (!currentNumero) return;
@@ -2329,6 +2371,7 @@ export default function Normalise2026Tab() {
                   <th style={{ ...TH, width: 55, textAlign: "center" }}>Arr</th>
                   <th style={{ ...TH, width: 55, textAlign: "center" }}>Pass</th>
                   <th style={{ ...TH, width: 55, textAlign: "center" }}>Dép</th>
+                  <th style={{ ...TH, width: 120, textAlign: "center" }} title="Nature de l'arrêt">Type</th>
                   <th style={{ ...TH, width: 70, textAlign: "center" }}>Radio</th>
                   <th style={{ ...TH, width: 55, textAlign: "center" }} title="Rampe caractéristique">↗</th>
                   <th style={{ ...TH, width: 55, textAlign: "center" }} title="Niveau ETCS">ETCS</th>
@@ -2372,6 +2415,7 @@ export default function Normalise2026Tab() {
                               onCommit={(v) => updateNoteTexte(index, v)}
                             />
                           </td>
+                          <td style={cellTD} />
                           <td style={cellTD} />
                           <td style={cellTD} />
                           <td style={cellTD} />
@@ -2454,10 +2498,16 @@ export default function Normalise2026Tab() {
                           // FTTableLayout.tsx .ft-highlight-cell), sur les 4 cellules
                           // Établissements/Arr/Pass/Dép.
                           const stop = isStopIndex(index);
-                          const stopBg = stop
-                            ? "linear-gradient(180deg, #ffff00 0%, #fffda6 100%)"
-                            : undefined;
                           const h = horaireFor(index);
+                          // 15/12 — vert pour un arrêt technique seul ; « mixte » garde
+                          // le jaune sur la ligne (arrêt commercial d'abord) et met le
+                          // vert sur la cellule Type, qui porte la fin d'arrêt commercial.
+                          const typeArret: TypeArret = h.typeArret ?? "commercial";
+                          const stopBg = !stop
+                            ? undefined
+                            : typeArret === "technique"
+                              ? STOP_GREEN
+                              : STOP_YELLOW;
                           return (
                             <>
                               <td style={{ ...cellTD, background: stopBg }}>
@@ -2488,6 +2538,42 @@ export default function Normalise2026Tab() {
                                   alignRight
                                   onCommit={(v) => updateHoraire(index, "depart", v)}
                                 />
+                              </td>
+                              <td
+                                style={{
+                                  ...cellTD,
+                                  textAlign: "center",
+                                  background: !stop
+                                    ? undefined
+                                    : typeArret === "commercial"
+                                      ? STOP_YELLOW
+                                      : STOP_GREEN,
+                                }}
+                              >
+                                {stop ? (
+                                  <>
+                                    <select
+                                      value={typeArret}
+                                      onChange={(e) => updateTypeArret(index, e.target.value as TypeArret)}
+                                      style={{ fontSize: 12, background: "transparent", border: "1px solid #9ca3af", borderRadius: 4 }}
+                                    >
+                                      <option value="commercial">Commercial</option>
+                                      <option value="technique">Technique</option>
+                                      <option value="mixte">Comm. puis tech.</option>
+                                    </select>
+                                    {typeArret === "mixte" ? (
+                                      <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 4, marginTop: 2, fontSize: 11 }}>
+                                        <span>Fin comm.</span>
+                                        <ClickToEditCell
+                                          value={h.finCommercial ?? ""}
+                                          alignRight
+                                          placeholder="hh:mm"
+                                          onCommit={(v) => updateHoraire(index, "finCommercial", v)}
+                                        />
+                                      </div>
+                                    ) : null}
+                                  </>
+                                ) : null}
                               </td>
                             </>
                           );

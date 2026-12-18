@@ -168,6 +168,7 @@ function createContextRow(prevRows: PdfFtRow2026[], firstNewRow: PdfFtRow2026, s
     showEtcsText: firstNewRow.showEtcsBar && last.etcs !== "",
     etcsTextBelow: "",
     highlight: firstNewRow.highlight,
+    stopGreen: firstNewRow.stopGreen,
     csvHighlight: firstNewRow.csvHighlight !== "none" ? "full" : "none",
     crossingNumero: "",
   };

@@ -67,6 +67,9 @@ export type PdfFtRow2026 = {
   showEtcsText: boolean;
   etcsTextBelow: string;
   highlight: boolean;
+  // 15/12 — arrêt TECHNIQUE : surlignage vert au lieu de jaune (saisie manuelle du type
+  // d'arrêt, cf. TrainHoraire.typeArret dans Normalise2026Tab.tsx).
+  stopGreen: boolean;
   csvHighlight: "none" | "lower" | "full" | "upper";
   crossingNumero: string;
 };
@@ -106,7 +109,10 @@ export function buildFtRows2026(
   direction: "sudNord" | "nordSud",
   origine: string,
   destination: string,
-  horaires: Record<string, { arrivee: string; passage: string; depart: string }>,
+  horaires: Record<
+    string,
+    { arrivee: string; passage: string; depart: string; typeArret?: string; finCommercial?: string }
+  >,
   ltvRows: PdfLtvRow[] = [],
   numeroEspagne = "",
   numeroFrance = ""
@@ -151,9 +157,17 @@ export function buildFtRows2026(
     | "showVBar" | "showVmaxText" | "vmaxDisplayValue" | "vmaxTextBelow"
     | "showEtcsBar" | "showEtcsText" | "etcsTextBelow"
     | "highlight" | "csvHighlight" | "crossingNumero"
-  >[] = points.map((p, i) => {
+  >[] = points.flatMap((p, i): Omit<
+    PdfFtRow2026,
+    | "showBlocBar" | "showBlocText" | "blocTextBelow"
+    | "showRadioBar" | "showRadioText" | "radioTextBelow"
+    | "showRampeBar" | "showRampeText" | "rampeTextBelow"
+    | "showVBar" | "showVmaxText" | "vmaxDisplayValue" | "vmaxTextBelow"
+    | "showEtcsBar" | "showEtcsText" | "etcsTextBelow"
+    | "highlight" | "csvHighlight" | "crossingNumero"
+  >[] => {
     if (p.type === "note") {
-      return {
+      return [{
         id: `note-${i}`,
         type: "note",
         bloc: "", vmax: "", csv: false, km: "", etablissement: "",
@@ -161,20 +175,50 @@ export function buildFtRows2026(
         notes: [p.texte ?? ""],
         notesSurlignees: p.surligne === true,
         ltvNote: "",
-      };
+        stopGreen: false,
+      }];
     }
     const h = horaires[identityKey(p)] ?? { arrivee: "", passage: "", depart: "" };
-    return {
-      id: `pt-${i}`,
-      type: "data",
-      bloc: p.bloc, vmax: p.vmax, csv: p.csv === true, km: kmDisplay(p, direction),
-      etablissement: p.etablissement,
-      arrivee: h.arrivee, passage: h.passage, depart: h.depart,
+    const base = {
+      type: "data" as const,
+      bloc: p.bloc, vmax: p.vmax, csv: p.csv === true,
       radio: p.radio, rampe: p.rampe, etcs: p.etcs,
       notes: [],
       notesSurlignees: false,
       ltvNote: "",
     };
+    const finCom = (h.finCommercial ?? "").trim();
+    // 15/12 — arrêt commercial PUIS technique (9711 à Girona) : DEUX lignes, comme le
+    // livret — la gare (jaune) jusqu'à la fin de l'arrêt commercial, puis une ligne
+    // sans PK (verte) de la fin commerciale au départ réel.
+    if (h.typeArret === "mixte" && finCom !== "") {
+      return [
+        {
+          ...base,
+          id: `pt-${i}`,
+          km: kmDisplay(p, direction),
+          etablissement: p.etablissement,
+          arrivee: h.arrivee, passage: "", depart: finCom,
+          stopGreen: false,
+        },
+        {
+          ...base,
+          id: `pt-${i}-tech`,
+          km: "",
+          etablissement: "Fin d'arrêt commercial - arrêt technique",
+          arrivee: finCom, passage: "", depart: h.depart,
+          stopGreen: true,
+        },
+      ];
+    }
+    return [{
+      ...base,
+      id: `pt-${i}`,
+      km: kmDisplay(p, direction),
+      etablissement: p.etablissement,
+      arrivee: h.arrivee, passage: h.passage, depart: h.depart,
+      stopGreen: h.typeArret === "technique",
+    }];
   });
 
   const dataRowsOnly = rawRows.filter((r) => r.type === "data");
@@ -202,7 +246,9 @@ export function buildFtRows2026(
   if (frontiereIdx !== -1) {
     const reseauDepart = reseauDePoint(dataPointsOnly[0]);
     const autreReseau: "ADIF" | "AUTRE" = reseauDepart === "ADIF" ? "AUTRE" : "ADIF";
-    crossingNumeroMap.set(dataRowsOnly[frontiereIdx].id, numeroPourReseau(autreReseau, numeroEspagne, numeroFrance));
+    // 15/12 — id du POINT (pt-<index dans points>) et non plus dataRowsOnly[frontiereIdx] :
+    // une ligne d'arrêt technique insérée décalerait l'index.
+    crossingNumeroMap.set(`pt-${points.indexOf(dataPointsOnly[frontiereIdx])}`, numeroPourReseau(autreReseau, numeroEspagne, numeroFrance));
   }
 
   // --- Groupes de zone (Bloc/Radio/Rampe) : barre au 1er changement + texte au
