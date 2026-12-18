@@ -29,7 +29,7 @@ export function buildTrainPdfDocument2026(
   ltvRows: PdfLtvRow[],
   ltvPublishedAt: string | null
 ): { document: JSX.Element; numeroPage1: string } {
-  const { rows: ftRows, filteredLtvRows, numeroPage1 } = buildFtRows2026(
+  const { rows: ftRows, filteredLtvRows, numeroPage1, renvois } = buildFtRows2026(
     ligneVersion[train.direction],
     train.direction,
     train.origine,
@@ -39,7 +39,9 @@ export function buildTrainPdfDocument2026(
     train.numeroEspagne,
     train.numeroFrance
   );
-  const props = buildPdfInfoPropsForTrain2026(train, ligneVersion, numeroPage1);
+  const baseProps = buildPdfInfoPropsForTrain2026(train, ligneVersion, numeroPage1);
+  // 18/12 — renvois de bas de page du train, après les mentions de la ligne.
+  const props = { ...baseProps, mentions: [...baseProps.mentions, ...renvois] };
   const ftSegments = paginateFtRows2026(ftRows, filteredLtvRows);
 
   const document = (

@@ -111,12 +111,12 @@ export function buildFtRows2026(
   destination: string,
   horaires: Record<
     string,
-    { arrivee: string; passage: string; depart: string; typeArret?: string; finCommercial?: string }
+    { arrivee: string; passage: string; depart: string; typeArret?: string; finCommercial?: string; renvoi?: string }
   >,
   ltvRows: PdfLtvRow[] = [],
   numeroEspagne = "",
   numeroFrance = ""
-): { rows: PdfFtRow2026[]; filteredLtvRows: PdfLtvRow[]; numeroPage1: string } {
+): { rows: PdfFtRow2026[]; filteredLtvRows: PdfLtvRow[]; numeroPage1: string; renvois: string[] } {
   const identityKey = (p: LignePointLike) => `${p.pkAdif}|${p.pkLfp}|${p.pkRac}|${p.pkRfn}`;
 
   // Tronque la séquence entre origine et destination (notes comprises), comme
@@ -148,6 +148,16 @@ export function buildFtRows2026(
   } else {
     points = allPoints.slice(startIdx, endIdx + 1);
   }
+
+  // 18/12 — Renvois de bas de page (ce train) : « (n) » accolé au nom du point, numéroté
+  // dans l'ordre du parcours ; le texte part dans les mentions du bloc info.
+  const renvois: string[] = [];
+  const nomAvecRenvoi = (nom: string, renvoi: string | undefined): string => {
+    const t = (renvoi ?? "").trim();
+    if (!t) return nom;
+    renvois.push(`(${renvois.length + 1}) ${t}`);
+    return `${nom} (${renvois.length})`;
+  };
 
   const rawRows: Omit<
     PdfFtRow2026,
@@ -197,7 +207,7 @@ export function buildFtRows2026(
           ...base,
           id: `pt-${i}`,
           km: kmDisplay(p, direction),
-          etablissement: p.etablissement,
+          etablissement: nomAvecRenvoi(p.etablissement, h.renvoi),
           arrivee: h.arrivee, passage: "", depart: finCom,
           stopGreen: false,
         },
@@ -216,7 +226,7 @@ export function buildFtRows2026(
       ...base,
       id: `pt-${i}`,
       km: kmDisplay(p, direction),
-      etablissement: p.etablissement,
+      etablissement: nomAvecRenvoi(p.etablissement, h.renvoi),
       arrivee: h.arrivee, passage: h.passage, depart: h.depart,
       stopGreen: h.typeArret === "technique",
     }];
@@ -494,5 +504,5 @@ export function buildFtRows2026(
   // train, contrairement à l'ancien pipeline (`buildPdfPropsForTrain.ts`) qui
   // filtrait déjà par recouvrement PK — écart non voulu, corrigé en réutilisant
   // le même `filteredLtv` que les notes LTV insérées dans le tableau FT.
-  return { rows: finalRows, filteredLtvRows: filteredLtv, numeroPage1 };
+  return { rows: finalRows, filteredLtvRows: filteredLtv, numeroPage1, renvois };
 }

@@ -326,6 +326,11 @@ export type TrainHoraire = {
   // Le DÉPART reste toujours l'heure de référence (moteur LIM2 inchangé).
   typeArret?: "technique" | "mixte";
   finCommercial?: string;
+  // 18/12 — RENVOI de bas de page, propre à CE train (livret V3 : « GIRONA (1) » sur le
+  // 9710/9711). Texte de la note TEL QUEL, sans le « (1) » : le numéro est calculé à
+  // l'affichage dans l'ordre du parcours. Affiché en exposant après le nom du point, et
+  // le texte dans les mentions (LIM2 : cadre « prochain arrêt » ; PDF : bloc info).
+  renvoi?: string;
 };
 export type TypeArret = "commercial" | "technique" | "mixte";
 const STOP_YELLOW = "linear-gradient(180deg, #ffff00 0%, #fffda6 100%)";
@@ -550,6 +555,9 @@ export function readNormalizedLocal(rawOverride?: string): Record<string, TrainD
             ...(typeArret ? { typeArret } : {}),
             ...(typeArret === "mixte" && str(hh.finCommercial)
               ? { finCommercial: str(hh.finCommercial) }
+              : {}),
+            ...(typeof hh.renvoi === "string" && hh.renvoi.trim() !== ""
+              ? { renvoi: hh.renvoi.trim() }
               : {}),
           };
         }
@@ -1455,6 +1463,21 @@ export default function Normalise2026Tab() {
     setGeneratedJson(null);
   };
 
+  // 18/12 — Renvoi de bas de page (ce train seulement). Texte vide → champ retiré.
+  const updateRenvoi = (index: number, texte: string) => {
+    if (!currentNumero) return;
+    const key = lignePointIdentityKey(lignePoints[index]);
+    const t = texte.trim();
+    setTrains((prev) => {
+      const cur = prev[currentNumero];
+      if (!cur) return prev;
+      const { renvoi: _r, ...rest } = cur.horaires[key] ?? EMPTY_HORAIRE;
+      const next: TrainHoraire = t ? { ...rest, renvoi: t } : rest;
+      return { ...prev, [currentNumero]: { ...cur, horaires: { ...cur.horaires, [key]: next } } };
+    });
+    setGeneratedJson(null);
+  };
+
   const updateHoraire = (
     index: number,
     field: "arrivee" | "passage" | "depart" | "finCommercial",
@@ -1621,6 +1644,19 @@ export default function Normalise2026Tab() {
         : undefined,
     onEditRequestHandled: () => setHeureEditReq(null),
   });
+
+  // 18/12 — Renvois de bas de page : numéro « (1) », « (2) »… dans l'ordre du
+  // parcours (tronçon du train), comme LIM2 et l'export PDF.
+  const renvoiNumByIndex = new Map<number, number>();
+  if (ficheTrainSlice) {
+    let n = 0;
+    for (let i = ficheTrainSlice.start; i <= ficheTrainSlice.end; i++) {
+      if (lignePoints[i]?.type === "note") continue;
+      if (horaireFor(i).renvoi) renvoiNumByIndex.set(i, ++n);
+    }
+  }
+  // Fenêtre d'édition du texte d'un renvoi (index du point + brouillon).
+  const [renvoiEdit, setRenvoiEdit] = useState<{ index: number; draft: string } | null>(null);
 
   const emptyLignePoint = (): LignePoint => ({
     bloc: "",
@@ -2601,12 +2637,26 @@ export default function Normalise2026Tab() {
                           return (
                             <>
                               <td style={{ ...cellTD, background: stopBg }}>
-                                <ClickToEditCell
-                                  value={p.etablissement}
-                                  bold
-                                  blue
-                                  onCommit={(v) => renameEtablissement(index, v)}
-                                />
+                                <div style={{ display: "flex", alignItems: "flex-start", gap: 2 }}>
+                                  <div style={{ flex: "0 1 auto", minWidth: 0 }}>
+                                    <ClickToEditCell
+                                      value={p.etablissement}
+                                      bold
+                                      blue
+                                      onCommit={(v) => renameEtablissement(index, v)}
+                                    />
+                                  </div>
+                                  {/* 18/12 — renvoi de bas de page (ce train) ; clic = modifier. */}
+                                  {renvoiNumByIndex.has(index) ? (
+                                    <sup
+                                      title={`Renvoi (ce train) : ${h.renvoi ?? ""}`}
+                                      onClick={() => setRenvoiEdit({ index, draft: h.renvoi ?? "" })}
+                                      style={{ fontWeight: 700, fontSize: 11, cursor: "pointer", color: "#111827" }}
+                                    >
+                                      ({renvoiNumByIndex.get(index)})
+                                    </sup>
+                                  ) : null}
+                                </div>
                               </td>
                               <td style={{ ...cellTD, textAlign: "center", background: stopBg }}>
                                 <ClickToEditCell
@@ -2858,6 +2908,27 @@ export default function Normalise2026Tab() {
                     },
                   ]
                 : []),
+              // 18/12 — Renvoi de bas de page, propre au train sélectionné.
+              ...(lignePoints[ctxMenu.index]?.type !== "note" &&
+              currentNumero &&
+              ficheTrainSlice &&
+              ctxMenu.index >= ficheTrainSlice.start &&
+              ctxMenu.index <= ficheTrainSlice.end
+                ? [
+                    {
+                      label: horaireFor(ctxMenu.index).renvoi
+                        ? "¹ Modifier le renvoi (ce train seulement)…"
+                        : "¹ Ajouter un renvoi (ce train seulement)…",
+                      action: () => {
+                        setRenvoiEdit({
+                          index: ctxMenu.index,
+                          draft: horaireFor(ctxMenu.index).renvoi ?? "",
+                        });
+                        setCtxMenu(null);
+                      },
+                    },
+                  ]
+                : []),
               ...(lignePoints[ctxMenu.index]?.type === "note"
                 ? [
                     {
@@ -2896,6 +2967,74 @@ export default function Normalise2026Tab() {
                 {item.label}
               </button>
             ))}
+          </div>
+        </>
+      ) : null}
+
+      {/* 18/12 — Fenêtre de saisie d'un renvoi de bas de page (ce train seulement). */}
+      {renvoiEdit ? (
+        <>
+          <div
+            style={{ position: "fixed", inset: 0, zIndex: 60, background: "rgba(0,0,0,0.3)" }}
+            onClick={() => setRenvoiEdit(null)}
+          />
+          <div
+            style={{
+              position: "fixed",
+              top: "20%",
+              left: "50%",
+              transform: "translateX(-50%)",
+              zIndex: 70,
+              width: 640,
+              maxWidth: "90vw",
+              background: "#ffffff",
+              borderRadius: 12,
+              boxShadow: "0 12px 32px rgba(0,0,0,0.25)",
+              padding: 16,
+            }}
+          >
+            <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 4 }}>
+              Renvoi — {lignePoints[renvoiEdit.index]?.etablissement || "(point sans nom)"} — train{" "}
+              {currentNumero}
+            </div>
+            <div style={{ fontSize: 12, color: "#6b7280", marginBottom: 8 }}>
+              Texte de la note de bas de page, tel qu'il figure dans le livret, SANS le « (1) » : le
+              numéro est ajouté automatiquement. Ce train seulement. Vider le texte supprime le renvoi.
+            </div>
+            <textarea
+              autoFocus
+              value={renvoiEdit.draft}
+              onChange={(e) => setRenvoiEdit({ ...renvoiEdit, draft: e.target.value })}
+              rows={4}
+              style={{
+                width: "100%",
+                boxSizing: "border-box",
+                fontSize: 13,
+                padding: 8,
+                borderRadius: 8,
+                border: "1px solid #2563eb",
+                fontFamily: "inherit",
+              }}
+            />
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 10 }}>
+              <button
+                type="button"
+                onClick={() => setRenvoiEdit(null)}
+                style={{ padding: "6px 14px", borderRadius: 8, border: "1px solid #9ca3af", background: "#fff", cursor: "pointer" }}
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  updateRenvoi(renvoiEdit.index, renvoiEdit.draft);
+                  setRenvoiEdit(null);
+                }}
+                style={{ padding: "6px 14px", borderRadius: 8, border: "none", background: "#2563eb", color: "#fff", fontWeight: 600, cursor: "pointer" }}
+              >
+                Valider
+              </button>
+            </div>
           </div>
         </>
       ) : null}
