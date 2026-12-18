@@ -929,8 +929,35 @@ function EditableSelect({
   );
 }
 
+// 18/12 — Mise en forme d'une heure saisie (reprise de l'ancien FTTable.tsx,
+// `formatHoraDigits`, en plus strict) : « 1212 » → « 12:12 », « 912 » → « 09:12 »,
+// « 9:12 » / « 9h12 » / « 9.12 » → « 09:12 », vide → vide. Heure impossible ou
+// saisie illisible → null (refusée, la case reste ouverte en rouge).
+function formatHeureSaisie(raw: string): string | null {
+  const s = raw.trim();
+  if (s === "") return "";
+  let h: string;
+  let m: string;
+  const sep = /^(\d{1,2})[:hH.](\d{2})$/.exec(s);
+  if (sep) {
+    h = sep[1];
+    m = sep[2];
+  } else if (/^\d{3,4}$/.test(s)) {
+    h = s.slice(0, -2);
+    m = s.slice(-2);
+  } else {
+    return null;
+  }
+  if (Number(h) > 23 || Number(m) > 59) return null;
+  return `${h.padStart(2, "0")}:${m}`;
+}
+
 // Cellule de la fiche train : TEXTE simple en lecture ; un CLIC la rend éditable
 // (Entrée ou clic ailleurs valide, Échap annule), puis elle redevient du texte.
+// 18/12 — Options pour les heures : `format` (null = saisie refusée, cadre rouge),
+// `onEnterNext` (Entrée valide PUIS ouvre la même colonne à la ligne suivante),
+// `editRequest` (un nouveau numéro ouvre la case en édition ; `onEditRequestHandled`
+// prévient le parent pour qu'il efface la demande).
 function ClickToEditCell({
   value,
   bold = false,
@@ -939,6 +966,10 @@ function ClickToEditCell({
   alignRight = false,
   placeholder,
   onCommit,
+  format,
+  onEnterNext,
+  editRequest,
+  onEditRequestHandled,
 }: {
   value: string;
   bold?: boolean;
@@ -947,9 +978,23 @@ function ClickToEditCell({
   alignRight?: boolean; // colonne KM
   placeholder?: string;
   onCommit: (value: string) => void;
+  format?: (raw: string) => string | null;
+  onEnterNext?: () => void;
+  editRequest?: number;
+  onEditRequestHandled?: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  const [invalid, setInvalid] = useState(false);
+
+  useEffect(() => {
+    if (editRequest === undefined) return;
+    setDraft(value);
+    setInvalid(false);
+    setEditing(true);
+    onEditRequestHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editRequest]);
 
   const color = red ? "#b91c1c" : blue ? "#1d4ed8" : undefined;
 
@@ -976,25 +1021,45 @@ function ClickToEditCell({
     );
   }
 
-  const commit = () => {
+  // Renvoie false si la saisie est refusée (la case reste ouverte, en rouge).
+  const commit = (): boolean => {
+    const out = format ? format(draft) : draft;
+    if (out === null) {
+      setInvalid(true);
+      return false;
+    }
+    setInvalid(false);
     setEditing(false);
-    onCommit(draft);
+    onCommit(out);
+    return true;
   };
 
   return (
     <input
       autoFocus
       value={draft}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") commit();
-        if (e.key === "Escape") setEditing(false);
+      onChange={(e) => {
+        setDraft(e.target.value);
+        setInvalid(false);
       }}
+      onBlur={() => {
+        commit();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          if (commit()) onEnterNext?.();
+        }
+        if (e.key === "Escape") {
+          setInvalid(false);
+          setEditing(false);
+        }
+      }}
+      title={invalid ? "Heure invalide (ex. 1212 ou 12:12)" : undefined}
       style={{
         padding: "2px 4px",
         borderRadius: 6,
-        border: "1px solid #2563eb",
+        border: invalid ? "2px solid #dc2626" : "1px solid #2563eb",
         fontSize: 13,
         fontWeight: bold ? 600 : 400,
         color,
@@ -1531,6 +1596,31 @@ export default function Normalise2026Tab() {
   // Menu contextuel (clic droit sur une ligne de la fiche train) : ajouter une ligne
   // ou une NOTE, au-dessus ou en-dessous. Donnée LIGNE → vaut pour tous les trains.
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; index: number } | null>(null);
+
+  // 18/12 — Saisie des heures : Entrée valide puis ouvre la MÊME colonne à la
+  // ligne suivante (lignes de remarques sautées, sans sortir du tronçon affiché).
+  type HeureField = "arrivee" | "passage" | "depart";
+  const [heureEditReq, setHeureEditReq] = useState<
+    { index: number; field: HeureField; n: number } | null
+  >(null);
+  const openNextHeure = (index: number, field: HeureField) => {
+    const end = ficheTrainSlice?.end ?? lignePoints.length - 1;
+    for (let i = index + 1; i <= end; i++) {
+      if (lignePoints[i]?.type !== "note") {
+        setHeureEditReq({ index: i, field, n: Date.now() });
+        return;
+      }
+    }
+  };
+  const heureCellProps = (index: number, field: HeureField) => ({
+    format: formatHeureSaisie,
+    onEnterNext: () => openNextHeure(index, field),
+    editRequest:
+      heureEditReq && heureEditReq.index === index && heureEditReq.field === field
+        ? heureEditReq.n
+        : undefined,
+    onEditRequestHandled: () => setHeureEditReq(null),
+  });
 
   const emptyLignePoint = (): LignePoint => ({
     bloc: "",
@@ -2523,6 +2613,7 @@ export default function Normalise2026Tab() {
                                   value={h.arrivee}
                                   alignRight
                                   onCommit={(v) => updateHoraire(index, "arrivee", v)}
+                                  {...heureCellProps(index, "arrivee")}
                                 />
                               </td>
                               <td style={{ ...cellTD, textAlign: "center", background: stopBg }}>
@@ -2530,6 +2621,7 @@ export default function Normalise2026Tab() {
                                   value={h.passage}
                                   alignRight
                                   onCommit={(v) => updateHoraire(index, "passage", v)}
+                                  {...heureCellProps(index, "passage")}
                                 />
                               </td>
                               <td style={{ ...cellTD, textAlign: "center", background: stopBg }}>
@@ -2537,6 +2629,7 @@ export default function Normalise2026Tab() {
                                   value={h.depart}
                                   alignRight
                                   onCommit={(v) => updateHoraire(index, "depart", v)}
+                                  {...heureCellProps(index, "depart")}
                                 />
                               </td>
                               <td
@@ -2569,6 +2662,7 @@ export default function Normalise2026Tab() {
                                           alignRight
                                           placeholder="hh:mm"
                                           onCommit={(v) => updateHoraire(index, "finCommercial", v)}
+                                          format={formatHeureSaisie}
                                         />
                                       </div>
                                     ) : null}
