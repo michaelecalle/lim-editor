@@ -205,7 +205,8 @@ export function buildFtRows2026(
           ...base,
           id: `pt-${i}-tech`,
           km: "",
-          etablissement: "Fin d'arrêt commercial - arrêt technique",
+          // Texte du livret V3, en espagnol — NE PAS traduire (18/12).
+          etablissement: `Fin de la parada comercial ${finCom} - Parada técnica`,
           arrivee: finCom, passage: "", depart: h.depart,
           stopGreen: true,
         },
